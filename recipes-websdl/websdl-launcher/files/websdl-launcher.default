@@ -1,0 +1,2 @@
+# Options passed to websdl-launcher by its service; see websdl-launcher --help.
+WEBSDL_LAUNCHER_ARGS=""

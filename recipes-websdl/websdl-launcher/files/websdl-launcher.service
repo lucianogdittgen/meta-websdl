@@ -1,0 +1,20 @@
+[Unit]
+Description=WebSDL Launcher
+After=systemd-udev-settle.service systemd-user-sessions.service
+
+[Service]
+Type=simple
+User=websdl
+Group=websdl
+SupplementaryGroups=video render input
+EnvironmentFile=-@SYSCONFDIR@/default/websdl-launcher
+Environment=SDL_VIDEO_DRIVER=kmsdrm
+# Mesa keeps its shader cache here; the websdl user has no home directory.
+CacheDirectory=websdl
+Environment=XDG_CACHE_HOME=/var/cache/websdl
+ExecStart=@BINDIR@/websdl-launcher $WEBSDL_LAUNCHER_ARGS
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

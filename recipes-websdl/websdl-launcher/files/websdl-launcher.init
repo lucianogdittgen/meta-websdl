@@ -1,0 +1,42 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          websdl-launcher
+# Required-Start:    $local_fs $remote_fs
+# Required-Stop:     $local_fs $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: WebSDL Launcher
+### END INIT INFO
+
+DAEMON=@BINDIR@/websdl-launcher
+PIDFILE=/run/websdl-launcher.pid
+WEBSDL_LAUNCHER_ARGS=""
+
+[ -r @SYSCONFDIR@/default/websdl-launcher ] && . @SYSCONFDIR@/default/websdl-launcher
+[ -x "$DAEMON" ] || exit 0
+
+export SDL_VIDEO_DRIVER=kmsdrm
+export XDG_CACHE_HOME=/var/cache/websdl
+
+case "$1" in
+start)
+	echo "Starting websdl-launcher"
+	mkdir -p "$XDG_CACHE_HOME" && chown websdl:websdl "$XDG_CACHE_HOME"
+	start-stop-daemon -S -b -m -p "$PIDFILE" -c websdl -x "$DAEMON" -- $WEBSDL_LAUNCHER_ARGS
+	;;
+stop)
+	echo "Stopping websdl-launcher"
+	start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON"
+	rm -f "$PIDFILE"
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac
+exit 0
