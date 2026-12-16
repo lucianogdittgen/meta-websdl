@@ -4,9 +4,10 @@
 # Checks on what the Kiosk Image contains and when it can be built.
 # Run with: oe-selftest -r websdl
 #
-# oe-selftest refuses a build directory that inherits buildhistory; with a
-# distro that does, run it from a build directory whose local.conf has
-# INHERIT:remove = "buildhistory".
+# oe-selftest refuses a build directory that inherits buildhistory or sets
+# SANITY_TESTED_DISTROS; with a distro that does, run it from a build
+# directory whose local.conf adds INHERIT:remove = "buildhistory" and
+# SANITY_TESTED_DISTROS = "".
 
 import os
 
@@ -44,7 +45,8 @@ class KioskImageContents(OESelftestTestCase):
         rprovides = os.path.join(pkgdata, 'runtime-rprovides', name)
         found = {name}
         if os.path.isdir(rprovides):
-            found.update(os.listdir(rprovides))
+            # Entries are package names before renaming; the manifest has them after.
+            found.update(self.package_names(os.listdir(rprovides)))
         return found
 
     def setUp(self):
@@ -72,7 +74,8 @@ class KioskImageContents(OESelftestTestCase):
         users = {f[0]: f for f in
                  (l.split(':') for l in self.image_file('/etc/passwd').splitlines())}
         self.assertIn('websdl', users, 'no websdl user in /etc/passwd')
-        self.assertEqual(users['websdl'][6], '/sbin/nologin')
+        self.assertTrue(users['websdl'][6].endswith('/nologin'),
+                        'the websdl user can log in')
 
         groups = [l.split(':')[0] for l in self.image_file('/etc/group').splitlines()]
         self.assertIn('websdl', groups, 'no websdl group in /etc/group')
@@ -82,7 +85,9 @@ class OpenglBuildGate(OESelftestTestCase):
     """Without the opengl distro feature the Launcher can't draw (ADR 0003),
     so whatever would ship it must fail to build, with a clear message."""
 
-    def assertNeedsOpengl(self, target, extra_config=''):
+    def assertNeedsOpengl(self, target, skipped=None, extra_config=''):
+        """Building target fails because recipe skipped (default: target
+        itself) requires the opengl distro feature."""
         self.write_config('DISTRO_FEATURES:remove = "opengl"\n' + extra_config)
         # A dry run: the gate must stop the build before any task runs.
         result = bitbake('-n %s' % target, ignore_status=True)
@@ -90,7 +95,8 @@ class OpenglBuildGate(OESelftestTestCase):
                             '%s built without the opengl distro feature' % target)
         # features_check's message, worded either way it words it.
         self.assertRegex(result.output,
-                         r"was skipped: .*missing required (distro feature|DISTRO_FEATURES).*'opengl'")
+                         r"%s was skipped: .*missing required "
+                         r"(distro feature|DISTRO_FEATURES).*'opengl'" % (skipped or target))
 
     def test_kiosk_image_needs_opengl(self):
         self.assertNeedsOpengl(IMAGE)
@@ -102,5 +108,6 @@ class OpenglBuildGate(OESelftestTestCase):
         self.assertNeedsOpengl('packagegroup-websdl')
 
     def test_product_image_with_packagegroup_needs_opengl(self):
-        self.assertNeedsOpengl('core-image-minimal',
-                               'CORE_IMAGE_EXTRA_INSTALL:append = " packagegroup-websdl"\n')
+        self.assertNeedsOpengl('core-image-minimal', skipped='packagegroup-websdl',
+                               extra_config='CORE_IMAGE_EXTRA_INSTALL:append = '
+                                            '" packagegroup-websdl"\n')
