@@ -1,0 +1,56 @@
+#!/bin/sh
+# Copy the contents of built .ipk packages onto a running board over ssh,
+# for boards whose image has no package manager. Development aid only.
+#
+#   websdl-push-packages [-n] <user@host> <ipk-dir> <package>...
+#   websdl-push-packages [-n] <user@host> <ipk-dir> --missing <new.manifest> <running.manifest>
+#
+# --missing pushes every package listed in the new image manifest that is
+# not in the manifest of the image the board is running. -n only lists the
+# packages that would be pushed. Package maintainer scripts (postinst,
+# useradd, systemctl enable) are NOT run.
+set -eu
+
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+dry=0
+if [ "${1:-}" = "-n" ]; then dry=1; shift; fi
+[ $# -ge 3 ] || usage
+
+target=$1 ipkdir=$(cd "$2" && pwd)
+shift 2
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [ "$1" = "--missing" ]; then
+    [ $# -eq 3 ] || usage
+    awk '{print $1}' "$2" | sort -u > "$work/new"
+    awk '{print $1}' "$3" | sort -u > "$work/old"
+    pkgs=$(comm -23 "$work/new" "$work/old")
+else
+    pkgs=$*
+fi
+
+mkdir "$work/root"
+for p in $pkgs; do
+    ipk=$(find "$ipkdir" -name "${p}_*.ipk" | sort -V | tail -n 1)
+    if [ -z "$ipk" ]; then
+        echo "websdl-push-packages: no ipk for $p" >&2
+        exit 1
+    fi
+    echo "$(basename "$ipk")"
+    [ $dry -eq 1 ] && continue
+    mkdir "$work/x"
+    (cd "$work/x" && ar x "$ipk" && tar -xf data.tar.* -C "$work/root")
+    rm -rf "$work/x"
+done
+[ $dry -eq 1 ] && exit 0
+
+# List the top-level entries rather than "." so the board's / keeps its own
+# owner and mode; everything pushed is owned by root.
+# shellcheck disable=SC2046
+tar -C "$work/root" --owner=0 --group=0 --numeric-owner -cf - $(ls -A "$work/root") | ssh -F /dev/null -o BatchMode=yes \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    "$target" 'tar -C / -xf - && { ldconfig 2>/dev/null || true; }'
+echo "websdl-push-packages: pushed to $target"
