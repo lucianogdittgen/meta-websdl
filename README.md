@@ -51,7 +51,8 @@ The service reads its arguments from `/etc/default/websdl-launcher`
 
 ## Tests
 
-Build-time checks of what the Kiosk Image contains are oe-selftest cases:
+Build-time checks of what the Kiosk Image contains, and that it refuses to
+build without the `opengl` distro feature, are oe-selftest cases:
 
     oe-selftest -r websdl
 

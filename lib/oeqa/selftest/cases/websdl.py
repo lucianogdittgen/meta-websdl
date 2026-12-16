@@ -77,3 +77,21 @@ class KioskImageContents(OESelftestTestCase):
         groups = [l.split(':')[0] for l in self.image_file('/etc/group').splitlines()]
         self.assertIn('websdl', groups, 'no websdl group in /etc/group')
 
+
+class OpenglBuildGate(OESelftestTestCase):
+    """Without the opengl distro feature the Launcher can't draw (ADR 0003),
+    so whatever would ship it must fail to build, with a clear message."""
+
+    def assertNeedsOpengl(self, target, extra_config=''):
+        self.write_config('DISTRO_FEATURES:remove = "opengl"\n' + extra_config)
+        # A dry run: the gate must stop the build before any task runs.
+        result = bitbake('-n %s' % target, ignore_status=True)
+        self.assertNotEqual(result.status, 0,
+                            '%s built without the opengl distro feature' % target)
+        # features_check's message, worded either way it words it.
+        self.assertRegex(result.output,
+                         r"was skipped: .*missing required (distro feature|DISTRO_FEATURES).*'opengl'")
+
+    def test_kiosk_image_needs_opengl(self):
+        self.assertNeedsOpengl(IMAGE)
+
