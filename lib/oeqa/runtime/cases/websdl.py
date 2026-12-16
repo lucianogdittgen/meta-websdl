@@ -9,7 +9,7 @@ import time
 
 from oeqa.runtime.case import OERuntimeTestCase
 from oeqa.core.decorator.depends import OETestDepends
-from oeqa.core.decorator.data import skipIfNotFeature
+from oeqa.core.decorator.data import skipIfNotDataVar, skipIfNotFeature
 from oeqa.runtime.decorator.package import OEHasPackage
 
 SERVICE = 'websdl-launcher'
@@ -28,12 +28,12 @@ class LauncherTest(OERuntimeTestCase):
             'systemctl show -p MainPID --value %s' % SERVICE)
         return int(output.strip()) if status == 0 and output.strip().isdigit() else 0
 
-    def wait_for_launcher(self, not_pid=0, timeout=20):
-        """Wait until the service runs a Launcher with a PID other than not_pid."""
+    def wait_for_launcher(self, previous_pid=0, timeout=20):
+        """Wait until the service runs a Launcher other than previous_pid."""
         deadline = time.time() + timeout
         while time.time() < deadline:
             pid = self.main_pid()
-            if pid and pid != not_pid:
+            if pid and pid != previous_pid:
                 return pid
             time.sleep(0.5)
         self.fail('the Launcher was not running within %ds:\n%s' % (
@@ -51,20 +51,47 @@ class LauncherTest(OERuntimeTestCase):
             time.sleep(0.5)
 
     def restart_launcher(self):
-        old = self.main_pid()
+        previous = self.main_pid()
         self.run_ok('systemctl restart %s' % SERVICE)
-        return self.wait_for_launcher(not_pid=old)
+        return self.wait_for_launcher(previous_pid=previous)
+
+    def uid_of(self, user):
+        return self.run_ok("grep '^%s:' /etc/passwd | cut -d: -f3" % user)
+
+    def gid_of(self, group):
+        return self.run_ok("grep '^%s:' /etc/group | cut -d: -f3" % group)
+
+    def active_mode(self, connector):
+        """The mode (WxH) the connector is driven at now, from the DRM
+        atomic state in debugfs, or None if that isn't available."""
+        status, state = self.target.run('cat /sys/kernel/debug/dri/*/state')
+        if status != 0:
+            return None
+        connector_crtc, crtc_modes, block = None, {}, None
+        for line in state.splitlines():
+            m = re.match(r'(connector|crtc)\[\d+\]: (\S+)', line)
+            if m:
+                block = m.groups()
+            elif block == ('connector', connector):
+                m = re.match(r'\s+crtc=(\S+)', line)
+                if m:
+                    connector_crtc = m.group(1)
+            elif block and block[0] == 'crtc':
+                m = re.match(r'\s+mode: "([^"]*)"', line)
+                if m:
+                    crtc_modes[block[1]] = m.group(1)
+        return crtc_modes.get(connector_crtc)
 
     # The other cases depend on this one, so these skips apply to them too.
     @skipIfNotFeature('systemd', 'The Launcher service tests use systemd')
+    @skipIfNotDataVar('VIRTUAL-RUNTIME_init_manager', 'systemd',
+                      'The Launcher service tests use systemd')
     @OEHasPackage(['websdl-launcher'])
     @OETestDepends(['ssh.SSHTest.test_ssh'])
     def test_launcher_service_enabled_and_active(self):
-        self.assertEqual(self.target.run('systemctl is-enabled %s' % SERVICE)[1].strip(),
-                         'enabled')
+        self.assertEqual(self.run_ok('systemctl is-enabled %s' % SERVICE), 'enabled')
         self.wait_for_launcher()
-        self.assertEqual(self.target.run('systemctl is-active %s' % SERVICE)[1].strip(),
-                         'active')
+        self.assertEqual(self.run_ok('systemctl is-active %s' % SERVICE), 'active')
 
     @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
     def test_launcher_runs_as_websdl(self):
@@ -75,16 +102,10 @@ class LauncherTest(OERuntimeTestCase):
         gids = set(fields['Gid'].split())
         groups = set(fields['Groups'].split())
 
-        def gid_of(name):
-            return self.run_ok("grep '^%s:' /etc/group | cut -d: -f3" % name)
-
-        def uid_of(name):
-            return self.run_ok("grep '^%s:' /etc/passwd | cut -d: -f3" % name)
-
-        self.assertEqual(uids, {uid_of('websdl')}, 'the Launcher does not run as websdl')
-        self.assertEqual(gids, {gid_of('websdl')}, 'the Launcher group is not websdl')
+        self.assertEqual(uids, {self.uid_of('websdl')}, 'the Launcher does not run as websdl')
+        self.assertEqual(gids, {self.gid_of('websdl')}, 'the Launcher group is not websdl')
         for group in ['video', 'render', 'input']:
-            self.assertIn(gid_of(group), groups,
+            self.assertIn(self.gid_of(group), groups,
                           'the Launcher is not in the %s group' % group)
 
     @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
@@ -101,30 +122,43 @@ class LauncherTest(OERuntimeTestCase):
         self.assertEqual((out_w, out_h), (w, h),
                          'the Launcher output does not fill the display mode')
 
-        # The mode must be one the connector offers.
-        modes = self.run_ok('cat /sys/class/drm/card*-%s/modes' % connector).split()
-        self.assertIn('%sx%s' % (w, h), modes,
-                      'the Launcher mode is not a mode of %s' % connector)
+        mode = '%sx%s' % (w, h)
+        active = self.active_mode(connector)
+        if active is not None:
+            self.assertEqual(mode, active,
+                             'the Launcher mode is not the current mode of %s' % connector)
+        else:
+            # Without debugfs, settle for a mode the connector offers.
+            modes = self.run_ok('cat /sys/class/drm/card*-%s/modes' % connector).split()
+            self.assertIn(mode, modes, 'the Launcher mode is not a mode of %s' % connector)
 
     @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
     def test_launcher_restarts_after_kill(self):
         pid = self.wait_for_launcher()
         self.run_ok('kill -9 %d' % pid)
         # The service restarts it 2 s after it dies.
-        self.wait_for_launcher(not_pid=pid, timeout=10)
+        self.wait_for_launcher(previous_pid=pid, timeout=10)
 
     @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
     def test_launcher_keeps_shader_cache(self):
-        self.restart_launcher()
+        cache = '/var/cache/websdl'
+        # Start from an empty cache, so the one checked below is this run's.
+        self.run_ok('systemctl stop %s' % SERVICE)
+        self.run_ok('rm -rf %s/mesa_shader_cache*' % cache)
+        self.run_ok('systemctl start %s' % SERVICE)
+        self.wait_for_launcher()
         self.launcher_log()  # it has drawn once it logs its display
 
-        cache = '/var/cache/websdl'
         owner = self.run_ok('ls -ldn %s' % cache).split()[2]
-        self.assertEqual(owner, self.run_ok("grep '^websdl:' /etc/passwd | cut -d: -f3"),
-                         '%s is not owned by websdl' % cache)
-        status, output = self.target.run('ls -A %s | grep "^mesa_shader_cache"' % cache)
-        self.assertEqual(status, 0, 'no Mesa shader cache in %s:\n%s' % (
-            cache, self.target.run('ls -la %s' % cache)[1]))
+        self.assertEqual(owner, self.uid_of('websdl'), '%s is not owned by websdl' % cache)
+        # Mesa writes its cache from a background thread.
+        deadline = time.time() + 10
+        while self.target.run(
+                "find %s -path '*/mesa_shader_cache*' -type f | grep -q ." % cache)[0]:
+            if time.time() > deadline:
+                self.fail('no Mesa shader cache in %s:\n%s' % (
+                    cache, self.target.run('ls -laR %s' % cache)[1]))
+            time.sleep(0.5)
 
     @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
     def test_launcher_takes_args_from_defaults_file(self):
