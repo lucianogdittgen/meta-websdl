@@ -65,6 +65,19 @@ oe-selftest refuses a build directory that inherits buildhistory or sets
 directory whose `local.conf` adds `INHERIT:remove = "buildhistory"` and
 `SANITY_TESTED_DISTROS = ""`.
 
+Runtime checks of the Launcher service run with testimage on a board
+booted from the Kiosk Image (systemd only), for example in `local.conf`:
+
+    IMAGE_CLASSES += "testimage"
+    TEST_TARGET = "simpleremote"
+    TEST_TARGET_IP = "<board address>"
+    TEST_SERVER_IP = "<build host address>"
+    TEST_SUITES = "ping ssh websdl"
+
+and then:
+
+    bitbake websdl-image-kiosk -c testimage
+
 ## License
 
 MIT, see [COPYING.MIT](COPYING.MIT).
