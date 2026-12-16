@@ -1,0 +1,38 @@
+From 44e96faca83549772a6db53cae32e7f486dbb13b Mon Sep 17 00:00:00 2001
+From: Luciano Dittgen <luciano.dittgen@ossystems.tech>
+Date: Wed, 16 Dec 2026 15:52:27 -0300
+Subject: [PATCH] evdev: don't crash setting VT switch callbacks when evdev
+ init failed
+
+SDL_EVDEV_Init() frees and clears its private data when it fails, for
+example when libudev cannot be loaded, but the KMSDRM video driver
+calls SDL_EVDEV_SetVTSwitchCallbacks() right after it regardless of the
+result. That dereferenced a NULL pointer and crashed in
+SDL_Init(SDL_INIT_VIDEO).
+
+Make SDL_EVDEV_SetVTSwitchCallbacks() a no-op when evdev is not
+initialized, as the other SDL_EVDEV_* entry points already tolerate.
+
+Upstream-Status: Pending
+Signed-off-by: Luciano Dittgen <luciano.dittgen@ossystems.tech>
+---
+ src/core/linux/SDL_evdev.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/core/linux/SDL_evdev.c b/src/core/linux/SDL_evdev.c
+index 6efff0c..a0b2e73 100644
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -291,6 +291,9 @@ static void SDL_EVDEV_udev_callback(SDL_UDEV_deviceevent udev_event, int udev_cl
+ void SDL_EVDEV_SetVTSwitchCallbacks(void (*release_callback)(void *), void *release_callback_data,
+                                     void (*acquire_callback)(void *), void *acquire_callback_data)
+ {
++    if (!_this) {
++        return;
++    }
+     SDL_EVDEV_kbd_set_vt_switch_callbacks(_this->kbd,
+                                           release_callback, release_callback_data,
+                                           acquire_callback, acquire_callback_data);
+-- 
+2.54.0
+
