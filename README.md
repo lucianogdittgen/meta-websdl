@@ -49,6 +49,17 @@ The service reads its arguments from `/etc/default/websdl-launcher`
 
     SDL_VIDEO_DRIVER=kmsdrm websdl-launcher
 
+## Tests
+
+Build-time checks of what the Kiosk Image contains are oe-selftest cases:
+
+    oe-selftest -r websdl
+
+oe-selftest refuses a build directory that inherits buildhistory or sets
+`SANITY_TESTED_DISTROS`. If your distro does either, run it from a build
+directory whose `local.conf` adds `INHERIT:remove = "buildhistory"` and
+`SANITY_TESTED_DISTROS = ""`.
+
 ## License
 
 MIT, see [COPYING.MIT](COPYING.MIT).
