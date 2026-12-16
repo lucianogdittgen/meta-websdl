@@ -16,13 +16,23 @@ to run on it, not for browsing the open web.
 A device needs the `opengl` distro feature and a Mesa GPU driver
 (etnaviv on i.MX6 with the mainline BSP).
 
+## Where the GPU stack comes from
+
+The Engine draws through GLES2 on the device's GPU (ADR 0003). When the
+`opengl` distro feature is set, libsdl3 is built with EGL/GLES2 and its
+package depends on the provider-neutral `libegl` and `libgles2`. Mesa
+provides both and brings in the GPU driver your BSP selects. So the GPU
+stack reaches an image through libsdl3's run-time dependencies, not through
+`packagegroup-websdl`, and your BSP must provide a Mesa driver for the
+device's GPU.
+
 ## Contents
 
 | Recipe | What it is |
 |---|---|
 | `websdl` | libwebsdl, the Engine |
 | `websdl-launcher` | Fullscreen Launcher, with systemd unit / init script |
-| `packagegroup-websdl` | Launcher, fonts and GPU driver |
+| `packagegroup-websdl` | Launcher and fonts; the Engine and GPU stack come in as dependencies |
 | `websdl-image-kiosk` | Kiosk Image |
 | `libsdl3`, `sdl3-ttf`, `sdl3-image` | SDL3 and its font/image libraries |
 | `lexbor` | HTML/CSS parser, DOM and selectors |
