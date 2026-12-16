@@ -13,7 +13,11 @@ SRC_URI += " \
     file://websdl-launcher.default \
 "
 
-inherit systemd update-rc.d useradd
+inherit systemd update-rc.d useradd features_check
+
+# SDL3's KMSDRM driver presents only through GBM and EGL, so without a GL
+# stack the Launcher can't draw (ADR 0003).
+REQUIRED_DISTRO_FEATURES = "opengl"
 
 EXTRA_OEMESON = "-Dlibrary=false -Dlauncher=true"
 

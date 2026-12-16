@@ -95,3 +95,12 @@ class OpenglBuildGate(OESelftestTestCase):
     def test_kiosk_image_needs_opengl(self):
         self.assertNeedsOpengl(IMAGE)
 
+    def test_launcher_needs_opengl(self):
+        self.assertNeedsOpengl('websdl-launcher')
+
+    def test_packagegroup_needs_opengl(self):
+        self.assertNeedsOpengl('packagegroup-websdl')
+
+    def test_product_image_with_packagegroup_needs_opengl(self):
+        self.assertNeedsOpengl('core-image-minimal',
+                               'CORE_IMAGE_EXTRA_INSTALL:append = " packagegroup-websdl"\n')

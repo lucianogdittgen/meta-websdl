@@ -14,7 +14,10 @@ to run on it, not for browsing the open web.
 - openembedded-core (`wrynose`)
 
 A device needs the `opengl` distro feature and a Mesa GPU driver
-(etnaviv on i.MX6 with the mainline BSP).
+(etnaviv on i.MX6 with the mainline BSP). The Launcher, `packagegroup-websdl`
+and the Kiosk Image require `opengl`: without it they fail to build with a
+message naming the missing distro feature, as does any image that installs
+the packagegroup.
 
 ## Where the GPU stack comes from
 
@@ -51,8 +54,9 @@ The service reads its arguments from `/etc/default/websdl-launcher`
 
 ## Tests
 
-Build-time checks of what the Kiosk Image contains, and that it refuses to
-build without the `opengl` distro feature, are oe-selftest cases:
+Build-time checks of what the Kiosk Image contains, and that it, the
+Launcher and the packagegroup refuse to build without the `opengl` distro
+feature, are oe-selftest cases:
 
     oe-selftest -r websdl
 
