@@ -50,6 +50,11 @@ class LauncherTest(OERuntimeTestCase):
                 return log
             time.sleep(0.5)
 
+    def restart_launcher(self):
+        old = self.main_pid()
+        self.run_ok('systemctl restart %s' % SERVICE)
+        return self.wait_for_launcher(not_pid=old)
+
     # The other cases depend on this one, so these skips apply to them too.
     @skipIfNotFeature('systemd', 'The Launcher service tests use systemd')
     @OEHasPackage(['websdl-launcher'])
@@ -100,3 +105,38 @@ class LauncherTest(OERuntimeTestCase):
         modes = self.run_ok('cat /sys/class/drm/card*-%s/modes' % connector).split()
         self.assertIn('%sx%s' % (w, h), modes,
                       'the Launcher mode is not a mode of %s' % connector)
+
+    @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
+    def test_launcher_restarts_after_kill(self):
+        pid = self.wait_for_launcher()
+        self.run_ok('kill -9 %d' % pid)
+        # The service restarts it 2 s after it dies.
+        self.wait_for_launcher(not_pid=pid, timeout=10)
+
+    @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
+    def test_launcher_keeps_shader_cache(self):
+        self.restart_launcher()
+        self.launcher_log()  # it has drawn once it logs its display
+
+        cache = '/var/cache/websdl'
+        owner = self.run_ok('ls -ldn %s' % cache).split()[2]
+        self.assertEqual(owner, self.run_ok("grep '^websdl:' /etc/passwd | cut -d: -f3"),
+                         '%s is not owned by websdl' % cache)
+        status, output = self.target.run('ls -A %s | grep "^mesa_shader_cache"' % cache)
+        self.assertEqual(status, 0, 'no Mesa shader cache in %s:\n%s' % (
+            cache, self.target.run('ls -la %s' % cache)[1]))
+
+    @OETestDepends(['websdl.LauncherTest.test_launcher_service_enabled_and_active'])
+    def test_launcher_takes_args_from_defaults_file(self):
+        defaults = '/etc/default/websdl-launcher'
+        self.run_ok('cp -p %s %s.orig' % (defaults, defaults))
+        self.addCleanup(self.restart_launcher)
+        self.addCleanup(self.target.run, 'mv %s.orig %s' % (defaults, defaults))
+
+        self.run_ok("""echo 'WEBSDL_LAUNCHER_ARGS="--color 336699"' >> %s""" % defaults)
+        pid = self.restart_launcher()
+        cmdline = self.run_ok("tr '\\0' ' ' < /proc/%d/cmdline" % pid)
+        self.assertIn('--color 336699', cmdline,
+                      'the Launcher did not get its arguments from %s' % defaults)
+        self.assertRegex(self.launcher_log(), r'video driver kmsdrm',
+                         'the Launcher did not start with the new arguments')
