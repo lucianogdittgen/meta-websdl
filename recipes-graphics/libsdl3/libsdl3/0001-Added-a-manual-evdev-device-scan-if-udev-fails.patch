@@ -1,0 +1,343 @@
+From 79b940acafc452caa90394a2adf5e2ec58ff6124 Mon Sep 17 00:00:00 2001
+From: Sam Lantinga <slouken@libsdl.org>
+Date: Wed, 16 Dec 2026 14:18:08 -0800
+Subject: [PATCH] Added a manual evdev device scan if udev fails
+
+(cherry picked from commit ed5006bc9b957f2bce2385227df972a468ae02b3)
+
+Upstream-Status: Backport [https://github.com/libsdl-org/SDL/commit/79b940acafc452caa90394a2adf5e2ec58ff6124]
+Signed-off-by: Luciano Dittgen <luciano.dittgen@ossystems.tech>
+---
+ src/core/linux/SDL_evdev.c              | 141 ++++++++++++++++--------
+ src/core/linux/SDL_evdev_capabilities.c |  49 +++++++-
+ src/core/linux/SDL_evdev_capabilities.h |   2 +
+ src/joystick/linux/SDL_sysjoystick.c    |  26 +----
+ 4 files changed, 144 insertions(+), 74 deletions(-)
+
+diff --git a/src/core/linux/SDL_evdev.c b/src/core/linux/SDL_evdev.c
+index 6efff0c6c..d325c323c 100644
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -32,8 +32,10 @@
+ #include "SDL_evdev.h"
+ #include "SDL_evdev_kbd.h"
+ 
++#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <limits.h> // For the definition of PATH_MAX
+ #include <unistd.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
+@@ -127,6 +129,7 @@ typedef struct SDL_EVDEV_PrivateData
+     SDL_evdevlist_item *first;
+     SDL_evdevlist_item *last;
+     SDL_EVDEV_keyboard_state *kbd;
++    bool using_udev;
+ } SDL_EVDEV_PrivateData;
+ 
+ static SDL_EVDEV_PrivateData *_this = NULL;
+@@ -165,6 +168,83 @@ static void SDL_EVDEV_UpdateKeyboardMute(void)
+     }
+ }
+ 
++static bool SDL_EVDEV_IsInputDeviceClass(int udev_class)
++{
++    if (!(udev_class & (SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_HAS_KEYS | SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_TOUCHPAD))) {
++        return false;
++    }
++
++    if (udev_class & SDL_UDEV_DEVICE_JOYSTICK) {
++        return false;
++    }
++
++    return true;
++}
++
++static int SDL_EVDEV_FilterEventNodes(const struct dirent *entry)
++{
++    if (!SDL_startswith(entry->d_name, "event")) {
++        return 0;
++    }
++
++    for (const char *p = entry->d_name + 5; *p; ++p) {
++        if (*p < '0' || *p > '9') {
++            return 0;
++        }
++    }
++    return 1;
++}
++
++static int SDLCALL SDL_EVDEV_SortEventNodes(const void *_a, const void *_b)
++{
++    const struct dirent **a = (const struct dirent **)_a;
++    const struct dirent **b = (const struct dirent **)_b;
++    return SDL_atoi((*a)->d_name + 5) - SDL_atoi((*b)->d_name + 5);
++}
++
++static void SDL_EVDEV_ScanDevices(void)
++{
++    // Allow the user to specify a list of devices explicitly of the form:
++    //    deviceclass:path[,deviceclass:path[,...]]
++    // where device class is an integer representing the SDL_UDEV_deviceclass
++    // and path is the full path to the event device.
++    const char *hint = SDL_GetHint(SDL_HINT_EVDEV_DEVICES);
++    if (hint) {
++        char *devices = SDL_strdup(hint);
++        if (devices) {
++            char *rest = devices;
++            char *spec;
++            while ((spec = SDL_strtok_r(rest, ",", &rest))) {
++                char *endofcls = NULL;
++                long cls = SDL_strtol(spec, &endofcls, 0);
++                if (endofcls && *endofcls == ':') {
++                    SDL_EVDEV_device_added(endofcls + 1, (int)cls);
++                }
++            }
++            SDL_free(devices);
++        }
++    } else {
++        char path[PATH_MAX];
++        struct dirent **entries = NULL;
++
++        int count = scandir("/dev/input", &entries, SDL_EVDEV_FilterEventNodes, NULL);
++        if (count > 1) {
++            SDL_qsort(entries, count, sizeof(*entries), SDL_EVDEV_SortEventNodes);
++        }
++        for (int i = 0; i < count; ++i) {
++            int udev_class;
++
++            (void)SDL_snprintf(path, sizeof(path), "/dev/input/%s", entries[i]->d_name);
++            udev_class = SDL_EVDEV_GuessDeviceClassFromPath(path);
++            if (SDL_EVDEV_IsInputDeviceClass(udev_class)) {
++                SDL_EVDEV_device_added(path, udev_class);
++            }
++            free(entries[i]); // This should NOT be SDL_free()
++        }
++        free(entries); // This should NOT be SDL_free()
++    }
++}
++
+ bool SDL_EVDEV_Init(void)
+ {
+     if (!_this) {
+@@ -174,47 +254,22 @@ bool SDL_EVDEV_Init(void)
+         }
+ 
+ #ifdef SDL_USE_LIBUDEV
+-        if (!SDL_UDEV_Init()) {
+-            SDL_free(_this);
+-            _this = NULL;
+-            return false;
++        if (SDL_UDEV_Init()) {
++            if (SDL_UDEV_AddCallback(SDL_EVDEV_udev_callback)) {
++                _this->using_udev = true;
++            } else {
++                SDL_UDEV_Quit();
++            }
+         }
+ 
+-        // Set up the udev callback
+-        if (!SDL_UDEV_AddCallback(SDL_EVDEV_udev_callback)) {
+-            SDL_UDEV_Quit();
+-            SDL_free(_this);
+-            _this = NULL;
+-            return false;
++        if (_this->using_udev) {
++            // Force a scan to build the initial device list
++            SDL_UDEV_Scan();
++        } else {
++            SDL_EVDEV_ScanDevices();
+         }
+-
+-        // Force a scan to build the initial device list
+-        SDL_UDEV_Scan();
+ #else
+-        {
+-            /* Allow the user to specify a list of devices explicitly of
+-               the form:
+-                  deviceclass:path[,deviceclass:path[,...]]
+-               where device class is an integer representing the
+-               SDL_UDEV_deviceclass and path is the full path to
+-               the event device. */
+-            const char *devices = SDL_GetHint(SDL_HINT_EVDEV_DEVICES);
+-            if (devices) {
+-                /* Assume this is the old use of the env var and it is not in
+-                   ROM. */
+-                char *rest = (char *)devices;
+-                char *spec;
+-                while ((spec = SDL_strtok_r(rest, ",", &rest))) {
+-                    char *endofcls = 0;
+-                    long cls = SDL_strtol(spec, &endofcls, 0);
+-                    if (endofcls) {
+-                        SDL_EVDEV_device_added(endofcls + 1, cls);
+-                    }
+-                }
+-            } else {
+-                // TODO: Scan the devices manually, like a caveman
+-            }
+-        }
++        SDL_EVDEV_ScanDevices();
+ #endif // SDL_USE_LIBUDEV
+ 
+         _this->kbd = SDL_EVDEV_kbd_init();
+@@ -239,8 +294,10 @@ void SDL_EVDEV_Quit(void)
+ 
+     if (_this->ref_count < 1) {
+ #ifdef SDL_USE_LIBUDEV
+-        SDL_UDEV_DelCallback(SDL_EVDEV_udev_callback);
+-        SDL_UDEV_Quit();
++        if (_this->using_udev) {
++            SDL_UDEV_DelCallback(SDL_EVDEV_udev_callback);
++            SDL_UDEV_Quit();
++        }
+ #endif // SDL_USE_LIBUDEV
+ 
+         // Remove existing devices
+@@ -269,11 +326,7 @@ static void SDL_EVDEV_udev_callback(SDL_UDEV_deviceevent udev_event, int udev_cl
+ 
+     switch (udev_event) {
+     case SDL_UDEV_DEVICEADDED:
+-        if (!(udev_class & (SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_HAS_KEYS | SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_TOUCHPAD))) {
+-            return;
+-        }
+-
+-        if (udev_class & SDL_UDEV_DEVICE_JOYSTICK) {
++        if (!SDL_EVDEV_IsInputDeviceClass(udev_class)) {
+             return;
+         }
+ 
+diff --git a/src/core/linux/SDL_evdev_capabilities.c b/src/core/linux/SDL_evdev_capabilities.c
+index 38c891ce7..dac823fe2 100644
+--- a/src/core/linux/SDL_evdev_capabilities.c
++++ b/src/core/linux/SDL_evdev_capabilities.c
+@@ -25,6 +25,10 @@
+ 
+ #ifdef HAVE_LINUX_INPUT_H
+ 
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++
+ // missing defines in older Linux kernel headers
+ #ifndef BTN_TRIGGER_HAPPY
+ #define BTN_TRIGGER_HAPPY 0x2c0
+@@ -36,12 +40,11 @@
+ #define KEY_ALS_TOGGLE 0x230
+ #endif
+ 
+-extern int
+-SDL_EVDEV_GuessDeviceClass(const unsigned long bitmask_props[NBITS(INPUT_PROP_MAX)],
+-                           const unsigned long bitmask_ev[NBITS(EV_MAX)],
+-                           const unsigned long bitmask_abs[NBITS(ABS_MAX)],
+-                           const unsigned long bitmask_key[NBITS(KEY_MAX)],
+-                           const unsigned long bitmask_rel[NBITS(REL_MAX)])
++int SDL_EVDEV_GuessDeviceClass(const unsigned long bitmask_props[NBITS(INPUT_PROP_MAX)],
++                               const unsigned long bitmask_ev[NBITS(EV_MAX)],
++                               const unsigned long bitmask_abs[NBITS(ABS_MAX)],
++                               const unsigned long bitmask_key[NBITS(KEY_MAX)],
++                               const unsigned long bitmask_rel[NBITS(REL_MAX)])
+ {
+     struct range
+     {
+@@ -165,4 +168,38 @@ SDL_EVDEV_GuessDeviceClass(const unsigned long bitmask_props[NBITS(INPUT_PROP_MA
+     return devclass;
+ }
+ 
++int SDL_EVDEV_GuessDeviceClassFromFD(int fd)
++{
++    unsigned long propbit[NBITS(INPUT_PROP_MAX)] = { 0 };
++    unsigned long evbit[NBITS(EV_MAX)] = { 0 };
++    unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
++    unsigned long absbit[NBITS(ABS_MAX)] = { 0 };
++    unsigned long relbit[NBITS(REL_MAX)] = { 0 };
++
++    if ((ioctl(fd, EVIOCGBIT(0, sizeof(evbit)), evbit) < 0) ||
++        (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) ||
++        (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) < 0) ||
++        (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbit)), absbit) < 0)) {
++        return 0;
++    }
++
++    // This is a newer feature, so it's allowed to fail - if so, then the
++    // device just doesn't have any properties.
++    (void) ioctl(fd, EVIOCGPROP(sizeof(propbit)), propbit);
++
++    return SDL_EVDEV_GuessDeviceClass(propbit, evbit, absbit, keybit, relbit);
++}
++
++int SDL_EVDEV_GuessDeviceClassFromPath(const char *path)
++{
++    int devclass = 0;
++
++    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd >= 0) {
++        devclass = SDL_EVDEV_GuessDeviceClassFromFD(fd);
++        close(fd);
++    }
++    return devclass;
++}
++
+ #endif // HAVE_LINUX_INPUT_H
+diff --git a/src/core/linux/SDL_evdev_capabilities.h b/src/core/linux/SDL_evdev_capabilities.h
+index e7f081e56..1353b8372 100644
+--- a/src/core/linux/SDL_evdev_capabilities.h
++++ b/src/core/linux/SDL_evdev_capabilities.h
+@@ -70,6 +70,8 @@ extern int SDL_EVDEV_GuessDeviceClass(const unsigned long bitmask_props[NBITS(IN
+                                       const unsigned long bitmask_abs[NBITS(ABS_MAX)],
+                                       const unsigned long bitmask_key[NBITS(KEY_MAX)],
+                                       const unsigned long bitmask_rel[NBITS(REL_MAX)]);
++extern int SDL_EVDEV_GuessDeviceClassFromFD(int fd);
++extern int SDL_EVDEV_GuessDeviceClassFromPath(const char *path);
+ 
+ #endif // HAVE_LINUX_INPUT_H
+ 
+diff --git a/src/joystick/linux/SDL_sysjoystick.c b/src/joystick/linux/SDL_sysjoystick.c
+index ede0d5efd..b3a3e42f5 100644
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -251,31 +251,9 @@ static bool GetSteamVirtualGamepadSlot(int fd, int *slot)
+     return false;
+ }
+ 
+-static int GuessDeviceClass(int fd)
+-{
+-    unsigned long propbit[NBITS(INPUT_PROP_MAX)] = { 0 };
+-    unsigned long evbit[NBITS(EV_MAX)] = { 0 };
+-    unsigned long keybit[NBITS(KEY_MAX)] = { 0 };
+-    unsigned long absbit[NBITS(ABS_MAX)] = { 0 };
+-    unsigned long relbit[NBITS(REL_MAX)] = { 0 };
+-
+-    if ((ioctl(fd, EVIOCGBIT(0, sizeof(evbit)), evbit) < 0) ||
+-        (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybit)), keybit) < 0) ||
+-        (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) < 0) ||
+-        (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbit)), absbit) < 0)) {
+-        return 0;
+-    }
+-
+-    /* This is a newer feature, so it's allowed to fail - if so, then the
+-     * device just doesn't have any properties. */
+-    (void) ioctl(fd, EVIOCGPROP(sizeof(propbit)), propbit);
+-
+-    return SDL_EVDEV_GuessDeviceClass(propbit, evbit, absbit, keybit, relbit);
+-}
+-
+ static bool GuessIsJoystick(int fd)
+ {
+-    if (GuessDeviceClass(fd) & SDL_UDEV_DEVICE_JOYSTICK) {
++    if (SDL_EVDEV_GuessDeviceClassFromFD(fd) & SDL_UDEV_DEVICE_JOYSTICK) {
+         return true;
+     }
+     return false;
+@@ -283,7 +261,7 @@ static bool GuessIsJoystick(int fd)
+ 
+ static bool GuessIsSensor(int fd)
+ {
+-    if (GuessDeviceClass(fd) & SDL_UDEV_DEVICE_ACCELEROMETER) {
++    if (SDL_EVDEV_GuessDeviceClassFromFD(fd) & SDL_UDEV_DEVICE_ACCELEROMETER) {
+         return true;
+     }
+     return false;
+-- 
+2.54.0
+

@@ -16,7 +16,7 @@ LIC_FILES_CHKSUM = "\
 
 SRC_URI = " \
     https://github.com/libsdl-org/SDL/releases/download/release-${PV}/SDL3-${PV}.tar.gz \
-    file://0001-evdev-don-t-crash-setting-VT-switch-callbacks-when-e.patch \
+    file://0001-Added-a-manual-evdev-device-scan-if-udev-fails.patch \
 "
 SRC_URI[sha256sum] = "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427"
 
